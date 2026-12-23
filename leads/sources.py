@@ -3,6 +3,7 @@ import json
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 
 UA = {"User-Agent": "local-lead-agent/1.0"}
@@ -81,17 +82,19 @@ def _lead(tags: dict, kind: str, oid, category: str, city: str) -> Lead:
 
 def _overpass(lat, lon, category, city, radius):
     key, value, *_ = CATEGORIES[category]
-    ql = (f'[out:json][timeout:12];nwr["{key}"="{value}"]["name"](around:{int(radius)},{lat:.5f},{lon:.5f});'
+    ql = (f'[out:json][timeout:8];nwr["{key}"="{value}"]["name"](around:{int(radius)},{lat:.5f},{lon:.5f});'
           "out tags 400;")
     body = urllib.parse.urlencode({"data": ql}).encode()
-    for url in OVERPASS:
-        try:
-            data = _get(url, body)
-        except Exception:
-            continue
-        if data.get("remark"):  # a server-side timeout returns 200 with a partial list
-            continue
-        return [(e["tags"], e["type"], e["id"]) for e in data["elements"]]
+    pool = ThreadPoolExecutor(len(OVERPASS))  # ask both servers at once and use the first good answer
+    try:
+        for job in as_completed([pool.submit(_get, url, body, 9) for url in OVERPASS], timeout=10):
+            if job.exception() or job.result().get("remark"):  # a remark means a timeout with a partial list
+                continue
+            return [(e["tags"], e["type"], e["id"]) for e in job.result()["elements"]]
+    except TimeoutError:
+        pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return None
 
 
@@ -104,10 +107,13 @@ def _nominatim(category, city):
             for r in rows if r.get("name")]
 
 
-def search(category: str, city: str, radius: int = 8000, skip_chains: bool = True) -> tuple[list[Lead], str]:
-    """Return (leads, source name). Chains are skipped because a branch rarely buys its own website."""
-    if category not in CATEGORIES:
-        raise SourceError(f"Unknown business type. Choose one of: {', '.join(CATEGORIES)}.")
+_recent: dict = {}  # (category, city, radius) -> (time, rows, source); eases the load on the free map servers
+
+
+def _rows(category: str, city: str, radius: int):
+    key = (category, city.strip().lower(), radius)
+    if key in _recent and time.time() - _recent[key][0] < 3600:
+        return _recent[key][1:]
     lat, lon, _ = geocode(city)
     rows, source = _overpass(lat, lon, category, city, radius), "Overpass"
     if rows is None:
@@ -116,6 +122,17 @@ def search(category: str, city: str, radius: int = 8000, skip_chains: bool = Tru
             rows = _nominatim(category, city)
         except Exception as e:
             raise SourceError("Both map services are busy. Try again in a minute, or use the sample data.") from e
+    if len(_recent) > 100:
+        _recent.clear()
+    _recent[key] = (time.time(), rows, source)
+    return rows, source
+
+
+def search(category: str, city: str, radius: int = 8000, skip_chains: bool = True) -> tuple[list[Lead], str]:
+    """Return (leads, source name). Chains are skipped because a branch rarely buys its own website."""
+    if category not in CATEGORIES:
+        raise SourceError(f"Unknown business type. Choose one of: {', '.join(CATEGORIES)}.")
+    rows, source = _rows(category, city, radius)
     leads, seen = [], set()
     for tags, kind, oid in rows:
         name = tags.get("name", "").strip()

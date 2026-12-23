@@ -9,6 +9,11 @@ from leads.agent import Desk
 from leads.sources import Lead
 
 
+@pytest.fixture(autouse=True)
+def no_saved_searches():
+    sources._recent.clear()
+
+
 @pytest.mark.parametrize("row", sample.ROWS, ids=lambda r: r[0])
 def test_signals_match_labels(row):
     lead = next(x for x in sample.load() if x.name == row[0])
@@ -99,6 +104,23 @@ def test_backup_source_is_used(monkeypatch):
     monkeypatch.setattr(sources, "_overpass", lambda *a: None)
     monkeypatch.setattr(sources, "_nominatim", lambda *a: [({"name": "B"}, "node", 9)])
     assert "Nominatim" in sources.search("cafe", "Leeds")[1]
+
+
+def test_slow_server_does_not_block_the_fast_one(monkeypatch):
+    def fake(url, data=None, timeout=15):
+        if url == sources.OVERPASS[0]:
+            raise OSError("busy")
+        return {"elements": [{"tags": {"name": "C"}, "type": "node", "id": 5}]}
+    monkeypatch.setattr(sources, "_get", fake)
+    assert sources._overpass(1.0, 1.0, "cafe", "Leeds", 8000) == [({"name": "C"}, "node", 5)]
+
+
+def test_repeat_search_uses_saved_rows(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sources, "geocode", lambda c: calls.append(c) or (1.0, 1.0, c))
+    monkeypatch.setattr(sources, "_overpass", lambda *a: [({"name": "D"}, "node", 1)])
+    first, second = sources.search("cafe", "Leeds")[0], sources.search("cafe", "leeds ")[0]
+    assert len(calls) == 1 and first[0] is not second[0]
 
 
 class FakeLLM:
