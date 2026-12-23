@@ -1,18 +1,27 @@
 # AI lead agent
 
+[![tests](https://github.com/Jaydeep655/ai-lead-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Jaydeep655/ai-lead-agent/actions/workflows/ci.yml)
+
 **Live demo:** https://jaydeep-lead-agent.streamlit.app
 
 Describe the customers you want in plain English. The agent finds local businesses on OpenStreetMap, reads their
 homepages for signs they need a website or booking app, scores each one with reasons, and drafts an outreach email
 for you to approve. It exports a CSV for a CRM and **never sends anything itself**.
 
+![Ranked leads with the reasons for each score](docs/demo.png)
+
 ## How it works
 
-```
-goal ──► LLM agent (gpt-oss-120b on Groq) ──► find_businesses ──► inspect_websites ──► rank_leads
-                                               OpenStreetMap       plain code           fixed points
-                                                                                            │
-           CSV for a CRM ◄── you edit and approve ◄── code fact-checks the draft ◄── LLM writes
+```mermaid
+flowchart LR
+    G[Goal in plain English] --> A[LLM agent<br/>gpt-oss-120b on Groq]
+    A --> F[find_businesses<br/>OpenStreetMap]
+    F --> I[inspect_websites<br/>plain code]
+    I --> R[rank_leads<br/>fixed points]
+    R --> W[LLM drafts an email]
+    W --> C[Code fact-checks the draft]
+    C --> H{You edit and approve}
+    H --> X[CSV for a CRM]
 ```
 
 The work is split so that the model plans and writes, and code decides what is true:
@@ -27,7 +36,10 @@ The work is split so that the model plans and writes, and code decides what is t
 ## Signals
 
 Website down, no website listed, social page only, no online booking, not mobile ready, looks outdated, not secure,
-weak search setup. Every point in a score comes with its evidence.
+weak search setup. Every point in a score comes with its evidence. A public email adds 15 points and a
+phone number 10, but only when there is something to offer.
+
+![Points each signal adds](docs/scoring.png)
 
 ## Safety
 
